@@ -1,10 +1,13 @@
 """Snake that teaches itself to play.
 
-python main.py          train, continuing from the last run if there is one
-python main.py watch    watch the best network so far, without training
+python main.py                 stage 1: a small network learns the basics
+python main.py board           stage 2: a network that sees the whole board builds on it
+python main.py watch           watch the board network play
+python main.py watch basics    watch the small network play
 
-Progress is kept in model/latest.pth and model/best.pth. Delete both to start over.
-Until you have trained your own, watch plays the network in model/pretrained.pth.
+Training continues from the last run if there is one. Progress is kept in model/: delete
+latest.pth and best.pth to start stage 1 over, and board.pth to start stage 2 over. Until
+you have trained your own networks, the pretrained ones that come with the project are used.
 """
 
 import os
@@ -18,7 +21,19 @@ import torch
 from helper import plot
 
 from model import Linear_QNet, QTrainer
-from snake import BLOCK_SIZE, Direction, Point, SnakeGameAI
+from snake import SnakeGameAI
+from state import (
+    DANGER,
+    FOOD,
+    N_INPUTS,
+    ONE_HOT,
+    PATH,
+    ROOM,
+    SAFE,
+    allowed_moves,
+    cells_ahead,
+    get_state,
+)
 
 MAX_MEMORY = 100_000
 BATCH_SIZE = 64  # replayed experiences per training step
@@ -43,26 +58,10 @@ AVERAGE_OVER = 20  # the best network is the one with the best average of this m
 MODEL_DIR = Path(__file__).resolve().parent / "model"
 LATEST = MODEL_DIR / "latest.pth"
 BEST = MODEL_DIR / "best.pth"
-PRETRAINED = MODEL_DIR / "pretrained.pth"  # comes with the project, never overwritten
-
-# what get_state puts where
-N_INPUTS = 20
-DANGER = slice(0, 3)
-FOOD = slice(7, 11)
-ROOM = slice(11, 14)
-SAFE = slice(14, 17)
-PATH = slice(17, 20)
-
-# (dx, dy) in clockwise order, matching SnakeGameAI._move
-CLOCK_WISE = [Direction.RIGHT, Direction.DOWN, Direction.LEFT, Direction.UP]
-OFFSET = {
-    Direction.RIGHT: (BLOCK_SIZE, 0),
-    Direction.DOWN: (0, BLOCK_SIZE),
-    Direction.LEFT: (-BLOCK_SIZE, 0),
-    Direction.UP: (0, -BLOCK_SIZE),
-}
-ONE_HOT = ([1, 0, 0], [0, 1, 0], [0, 0, 1])  # straight, right, left
-
+BOARD = MODEL_DIR / "board.pth"
+# these come with the project and are never overwritten
+PRETRAINED = MODEL_DIR / "pretrained.pth"
+PRETRAINED_BOARD = MODEL_DIR / "pretrained_board.pth"
 
 # a network this small runs faster on one CPU thread than spread over many
 torch.set_num_threads(1)
@@ -97,23 +96,6 @@ class ReplayMemory:
     def sample(self, n):
         i = np.random.randint(0, self.size, n)
         return self.states[i], self.actions[i], self.rewards[i], self.next_states[i], self.dones[i]
-
-
-def cells_ahead(game):
-    """The cells reached by going straight, turning right, turning left."""
-    head = game.snake[0]
-    idx = CLOCK_WISE.index(game.direction)
-    cells = []
-    for turn in (0, 1, -1):
-        dx, dy = OFFSET[CLOCK_WISE[(idx + turn) % 4]]
-        cells.append(Point(head.x + dx, head.y + dy))
-    return cells
-
-
-def allowed_moves(states):
-    """The moves the agent may choose from, (n, 3): the safe ones, or all if none is."""
-    safe = states[:, SAFE] > 0
-    return safe | ~safe.any(1, keepdims=True)
 
 
 class Agent:
@@ -180,27 +162,6 @@ class Agent:
         self.record_games = saved["record_games"]
         self.best_average = saved["best_average"]
 
-    def get_state(self, game):
-        room, safe, path = game.look_ahead(cells_ahead(game))
-
-        state = [
-            room[0] == 0,  # danger straight
-            room[1] == 0,  # danger right
-            room[2] == 0,  # danger left
-            game.direction == Direction.LEFT,  # direction
-            game.direction == Direction.RIGHT,
-            game.direction == Direction.UP,
-            game.direction == Direction.DOWN,
-            game.food.x < game.head.x,  # food left
-            game.food.x > game.head.x,  # food right
-            game.food.y < game.head.y,  # food up
-            game.food.y > game.head.y,  # food down
-            *room,  # room behind each move
-            *safe,  # can the tail still be reached after each move
-            *path,  # is each move on a shortest way to the food
-        ]
-        return np.array(state, dtype=np.float32)
-
     def train(self):
         """One training step on a random batch of past experiences."""
         if len(self.memory) < MIN_MEMORY:
@@ -266,7 +227,7 @@ def train():
 def train_loop(agent):
     games = [SnakeGameAI(visible=(i == 0)) for i in range(N_SNAKES)]
     shown = games[0]
-    states = np.stack([agent.get_state(game) for game in games])
+    states = np.stack([get_state(game) for game in games])
     shown_game_no = len(agent.scores) + 1  # which game number the shown snake is playing
     steps_owed = 0  # game steps not yet paid for with a network update
     now = time.monotonic()
@@ -285,7 +246,7 @@ def train_loop(agent):
 
         for i, game in enumerate(games):
             reward, done, score = game.play_step(ONE_HOT[moves[i]], thought if i == 0 else None)
-            state_new = agent.get_state(game)
+            state_new = get_state(game)
             # running out of time is not the fault of the last move, and the network
             # cannot see the clock, so it is not taught as the end of the game
             agent.memory.push(states[i], moves[i], reward, state_new, done and not game.timed_out)
@@ -300,7 +261,7 @@ def train_loop(agent):
                     f"Average {agent.average:.1f} Record {agent.record}"
                 )
                 game.reset()
-                states[i] = agent.get_state(game)
+                states[i] = get_state(game)
                 if game is shown:
                     shown_game_no = len(agent.scores) + 1
 
@@ -334,10 +295,15 @@ def train_loop(agent):
             refresh_at = time.monotonic() + REFRESH_SECONDS
 
 
-def watch():
-    path = next((p for p in (BEST, LATEST, PRETRAINED) if p.exists()), None)
+def first_existing(*paths):
+    path = next((path for path in paths if path.exists()), None)
     if path is None:
-        sys.exit("Nothing to watch yet. Run python main.py first.")
+        sys.exit("No network found. Run python main.py first.")
+    return path
+
+
+def watch():
+    path = first_existing(BEST, LATEST, PRETRAINED)
     print("Watching", path.name)
     agent = Agent()
     agent.load(path)
@@ -345,7 +311,7 @@ def watch():
     game_no = 1
     try:
         while True:
-            state = agent.get_state(game)
+            state = get_state(game)
             moves, q_values, explore = agent.get_actions(state[None], epsilon=0)
             thought = agent.describe(game, state, q_values[0], moves[0], explore[0], game_no, 0)
             _, done, score = game.play_step(ONE_HOT[moves[0]], thought)
@@ -358,9 +324,19 @@ def watch():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["watch"]:
-        watch()
-    elif sys.argv[1:]:
-        sys.exit(__doc__)
-    else:
+    command = " ".join(sys.argv[1:])
+    if command == "":
         train()
+    elif command == "watch basics":
+        watch()
+    elif command in ("board", "watch"):
+        import board
+
+        if command == "board":
+            board.train(BOARD, first_existing(BEST, LATEST, PRETRAINED))
+        else:
+            path = first_existing(BOARD, PRETRAINED_BOARD)
+            print("Watching", path.name)
+            board.watch(path)
+    else:
+        sys.exit(__doc__)

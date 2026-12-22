@@ -75,17 +75,20 @@ class SnakeGameAI:
         x = self.w + 12
         pygame.draw.rect(self.display, PANEL_BG, pygame.Rect(self.w, 0, PANEL_W, self.h))
         self._text(f"Game {t['game']}", x, 10, f=font)
-        self._text(f"Record {t['record']}   Avg of last 20: {t['avg20']:.1f}", x, 46)
-        self._text(f"Random moves: {t['explore']:.0%}", x, 68, GREY)
+        if t["record"]:
+            self._text(f"Record {t['record']}   Avg of last 20: {t['avg20']:.1f}", x, 46)
+        if "explore" in t:
+            self._text(f"Random moves: {t['explore']:.0%}", x, 68, GREY)
 
-        self._text("Expected reward per move", x, 108)
+        # the small network predicts rewards; the board network gives chances
+        self._text(t.get("title", "Expected reward per move"), x, 108)
         scale = max(1.0, max(abs(q) for q in t["q"]))
         y = 134
         for i, name in enumerate(MOVE_NAMES):
             chosen = i == t["choice"]
             q = t["q"][i]
             self._text(("> " if chosen else "   ") + name, x, y, CHOSEN if chosen else GREY)
-            self._text(f"{q:+.1f}", x + 190, y, CHOSEN if chosen else GREY)
+            self._text(f"{q:.0%}" if "title" in t else f"{q:+.1f}", x + 190, y, CHOSEN if chosen else GREY)
             bar = int(abs(q) / scale * 150)
             pygame.draw.rect(self.display, (50, 50, 50), pygame.Rect(x, y + 22, 150, 8))
             pygame.draw.rect(self.display, GOOD if q >= 0 else BAD, pygame.Rect(x, y + 22, bar, 8))
@@ -110,6 +113,8 @@ class SnakeGameAI:
                 note = "no safe move left"
             elif t["q"][t["choice"]] == max(safe_q):
                 note = "best safe move"
+            elif "title" in t:  # the board network draws lots with these chances
+                note = "a less likely pick"
             else:
                 note = "close to the best"
             why = f"Chose {MOVE_NAMES[t['choice']].lower()} ({note})"
@@ -153,6 +158,11 @@ class SnakeGameAI:
             Point(self.head.x - BLOCK_SIZE, self.head.y),
             Point(self.head.x - (2 * BLOCK_SIZE), self.head.y),
         ]
+        # for every cell, the steps until the body leaves it: 1 at the tail, the
+        # snake's length at the head, 0 where it is free
+        self.leaves_in = np.zeros((self.rows, self.cols), dtype=np.int16)
+        for i, pt in enumerate(self.snake):
+            self.leaves_in[self._cell(pt)] = len(self.snake) - i
         self.score = 0
         self.food = None
         self._place_food()
@@ -179,6 +189,9 @@ class SnakeGameAI:
         if pt in self.snake[1:]:
             return True  # if snake hits itself
         return False
+
+    def _cell(self, pt):
+        return pt.y // BLOCK_SIZE, pt.x // BLOCK_SIZE
 
     def _bit(self, pt):
         x, y = pt.x // BLOCK_SIZE, pt.y // BLOCK_SIZE
@@ -268,8 +281,10 @@ class SnakeGameAI:
             game_over = not self._place_food()
         else:
             self.snake.pop()
+            self.leaves_in[self.leaves_in > 0] -= 1
             if self.steps_since_food > self.starve_limit():
                 game_over = self.timed_out = True
+        self.leaves_in[self._cell(self.head)] = len(self.snake)
         return reward, game_over, self.score
 
     def _move(self, action):
