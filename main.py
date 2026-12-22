@@ -1,11 +1,23 @@
+"""Snake that teaches itself to play.
+
+python main.py          train, continuing from the last run if there is one
+python main.py watch    watch the best network so far, without training
+
+Progress is kept in model/latest.pth and model/best.pth. Delete both to start over.
+"""
+
+import os
 import random
+import sys
+import time
+from pathlib import Path
 
 import numpy as np
 import torch
 from helper import plot
 
 from model import Linear_QNet, QTrainer
-from snake import Direction, Point, SnakeGameAI
+from snake import BLOCK_SIZE, Direction, Point, SnakeGameAI
 
 MAX_MEMORY = 100_000
 BATCH_SIZE = 64  # replayed experiences per training step
@@ -13,17 +25,41 @@ N_SNAKES = 8  # games played at the same time; the first one is the one shown
 TRAIN_EVERY = 4  # update the network once per this many game steps (1 = every step)
 MIN_MEMORY = 1000  # collect this many steps before training starts
 LR = 0.001
-BLOCK = 20
-RENDER_EVERY = 100  # show a game of the first snake about once per this many games
+GAMMA = 0.95  # discount rate
+
+EXPLORE_START = 0.3  # share of random moves at the very beginning...
+EXPLORE_END = 0.005  # ...and from EXPLORE_STEPS game steps on
+EXPLORE_STEPS = 20_000
+TEMPERATURE = 0.2  # moves whose expected rewards differ by less than about this are
+# picked almost evenly; always taking the top one makes the snake circle forever
+
+SHOW_SECONDS = 20  # length of a look at the first snake...
+SHOW_EVERY = 120  # ...and seconds of full-speed training between two looks
+REFRESH_SECONDS = 2  # how often the score plot and the status window are redrawn
+SAVE_EVERY = 60  # seconds between saves of the latest network
+AVERAGE_OVER = 20  # the best network is the one with the best average of this many games
+
+MODEL_DIR = Path(__file__).resolve().parent / "model"
+LATEST = MODEL_DIR / "latest.pth"
+BEST = MODEL_DIR / "best.pth"
+
+# what get_state puts where
+N_INPUTS = 20
+DANGER = slice(0, 3)
+FOOD = slice(7, 11)
+ROOM = slice(11, 14)
+SAFE = slice(14, 17)
+PATH = slice(17, 20)
 
 # (dx, dy) in clockwise order, matching SnakeGameAI._move
 CLOCK_WISE = [Direction.RIGHT, Direction.DOWN, Direction.LEFT, Direction.UP]
 OFFSET = {
-    Direction.RIGHT: (BLOCK, 0),
-    Direction.DOWN: (0, BLOCK),
-    Direction.LEFT: (-BLOCK, 0),
-    Direction.UP: (0, -BLOCK),
+    Direction.RIGHT: (BLOCK_SIZE, 0),
+    Direction.DOWN: (0, BLOCK_SIZE),
+    Direction.LEFT: (-BLOCK_SIZE, 0),
+    Direction.UP: (0, -BLOCK_SIZE),
 }
+ONE_HOT = ([1, 0, 0], [0, 1, 0], [0, 0, 1])  # straight, right, left
 
 
 # a network this small runs faster on one CPU thread than spread over many
@@ -72,22 +108,83 @@ def cells_ahead(game):
     return cells
 
 
+def allowed_moves(states):
+    """The moves the agent may choose from, (n, 3): the safe ones, or all if none is."""
+    safe = states[:, SAFE] > 0
+    return safe | ~safe.any(1, keepdims=True)
+
+
 class Agent:
     def __init__(self):
-        self.n_games = 0
-        self.epsilon = 0  # randomness
-        self.gamma = 0.95  # discount rate
-        self.memory = ReplayMemory(MAX_MEMORY, 14)
-        self.model = Linear_QNet(14, 256, 3)  # input size, hidden size, output size
-        self.trainer = QTrainer(self.model, lr=LR, gamma=self.gamma)
+        self.steps = 0  # game steps trained on, over all runs
+        self.scores = []  # score of every finished game, over all runs
+        self.record_games = []  # indices of games that set a new record
+        self.best_average = 0.0
+        self.memory = ReplayMemory(MAX_MEMORY, N_INPUTS)
+        self.model = Linear_QNet(N_INPUTS, 256, 3)  # input size, hidden size, output size
+        self.trainer = QTrainer(self.model, lr=LR, gamma=GAMMA)
+
+    @property
+    def record(self):
+        return self.scores[self.record_games[-1]] if self.record_games else 0
+
+    @property
+    def average(self):
+        last = self.scores[-AVERAGE_OVER:]
+        return sum(last) / max(1, len(last))
+
+    @property
+    def epsilon(self):
+        """Share of moves made at random, to discover new things."""
+        left = max(0.0, 1 - self.steps / EXPLORE_STEPS)
+        return max(EXPLORE_END, EXPLORE_START * left)
+
+    def add_score(self, score):
+        """Notes a finished game. True if the average is now the best so far."""
+        if score > self.record:
+            self.record_games.append(len(self.scores))
+        self.scores.append(score)
+        if len(self.scores) < AVERAGE_OVER or self.average <= self.best_average:
+            return False
+        self.best_average = self.average
+        return True
+
+    def save(self, path):
+        path.parent.mkdir(exist_ok=True)
+        # written next to the old file and then swapped in, so that stopping the
+        # program halfway through cannot leave a broken file
+        unfinished = path.with_suffix(".tmp")
+        torch.save(
+            {
+                "model": self.model.state_dict(),
+                "target_model": self.trainer.target_model.state_dict(),
+                "optimizer": self.trainer.optimizer.state_dict(),
+                "steps": self.steps,
+                "scores": self.scores,
+                "record_games": self.record_games,
+                "best_average": self.best_average,
+            },
+            unfinished,
+        )
+        os.replace(unfinished, path)
+
+    def load(self, path):
+        saved = torch.load(path, weights_only=True)
+        self.model.load_state_dict(saved["model"])
+        self.trainer.target_model.load_state_dict(saved["target_model"])
+        self.trainer.optimizer.load_state_dict(saved["optimizer"])
+        self.steps = saved["steps"]
+        self.scores = saved["scores"]
+        self.record_games = saved["record_games"]
+        self.best_average = saved["best_average"]
 
     def get_state(self, game):
-        ahead = cells_ahead(game)
+        room, safe, path = game.look_ahead(cells_ahead(game))
 
         state = [
-            game.is_collision(ahead[0]),  # danger straight
-            game.is_collision(ahead[1]),  # danger right
-            game.is_collision(ahead[2]),  # danger left
+            room[0] == 0,  # danger straight
+            room[1] == 0,  # danger right
+            room[2] == 0,  # danger left
             game.direction == Direction.LEFT,  # direction
             game.direction == Direction.RIGHT,
             game.direction == Direction.UP,
@@ -96,118 +193,171 @@ class Agent:
             game.food.x > game.head.x,  # food right
             game.food.y < game.head.y,  # food up
             game.food.y > game.head.y,  # food down
-            # room behind each move, so the snake can see a dead end before entering it
-            game.free_space(ahead[0]),
-            game.free_space(ahead[1]),
-            game.free_space(ahead[2]),
+            *room,  # room behind each move
+            *safe,  # can the tail still be reached after each move
+            *path,  # is each move on a shortest way to the food
         ]
         return np.array(state, dtype=np.float32)
-
-    def remember(self, state, action, reward, next_state, done):
-        # action is stored as its index (0 straight, 1 right, 2 left)
-        self.memory.push(state, action.index(1), reward, next_state, done)
 
     def train(self):
         """One training step on a random batch of past experiences."""
         if len(self.memory) < MIN_MEMORY:
             return
-        self.trainer.train_step(*self.memory.sample(BATCH_SIZE))
+        states, actions, rewards, next_states, dones = self.memory.sample(BATCH_SIZE)
+        self.trainer.train_step(
+            states, actions, rewards, next_states, dones, allowed_moves(next_states)
+        )
 
-    def get_actions(self, states):
-        """Chooses a move for every game at once. states: (n_games, 14).
+    def get_actions(self, states, epsilon):
+        """Chooses a move for every game at once. states: (n_games, N_INPUTS).
         Returns the moves (0 straight, 1 right, 2 left), the network's expected
         rewards, and which moves were random."""
-        self.epsilon = 80 - self.n_games
         with torch.no_grad():
             q_values = self.model(torch.from_numpy(states)).numpy()
-        moves = q_values.argmax(1)
-        explore = [random.randint(0, 200) < self.epsilon for _ in moves]
+        allowed = allowed_moves(states)
+        # adding this noise to q / T and taking the highest picks each move with
+        # probability proportional to exp(q / T)
+        noisy = q_values / TEMPERATURE + np.random.gumbel(size=q_values.shape)
+        moves = np.where(allowed, noisy, -np.inf).argmax(1)
+        explore = [random.random() < epsilon for _ in moves]
         for i, random_move in enumerate(explore):
             if random_move:
-                moves[i] = random.randint(0, 2)
+                moves[i] = random.choice(np.flatnonzero(allowed[i]))
         return moves, q_values, explore
 
-    def describe(self, game, state, q_values, move, explore):
+    def describe(self, game, state, q_values, move, explore, game_no, epsilon):
         """What the agent saw and why it chose this move, for the game window."""
         food = " and ".join(
-            name for name, on in zip(("left", "right", "up", "down"), state[7:11]) if on
+            name for name, on in zip(("left", "right", "up", "down"), state[FOOD]) if on
         )
         return {
             "q": q_values.tolist(),
             "choice": int(move),
             "random": explore,
-            "danger": state[0:3].tolist(),
-            "room": state[11:14].tolist(),
+            "danger": state[DANGER].tolist(),
+            "room": state[ROOM].tolist(),
+            "safe": state[SAFE].tolist(),
+            "path": state[PATH].tolist(),
             "food": ("to the " + food) if food else "",
             "cells": cells_ahead(game),
-            "explore": max(0, self.epsilon) / 201,
+            "explore": epsilon,
+            "game": game_no,
+            "record": self.record,
+            "avg20": self.average,
         }
 
 
 def train():
-    scores = []
-    record_games = []  # indices of games that set a new record
-    record = 0
     agent = Agent()
+    if LATEST.exists():
+        agent.load(LATEST)
+        print(f"Continuing after {len(agent.scores)} games. Record: {agent.record}")
+    try:
+        train_loop(agent)
+    except KeyboardInterrupt:
+        pass
+    finally:  # also when the window is closed
+        agent.save(LATEST)
+        print("Saved to", LATEST)
+
+
+def train_loop(agent):
     games = [SnakeGameAI(visible=(i == 0)) for i in range(N_SNAKES)]
     shown = games[0]
     states = np.stack([agent.get_state(game) for game in games])
-    shown_game_no = 1  # which game number the shown snake is playing
-    show_pending = False  # a RENDER_EVERY mark was passed; show the first snake's next game
+    shown_game_no = len(agent.scores) + 1  # which game number the shown snake is playing
     steps_owed = 0  # game steps not yet paid for with a network update
+    now = time.monotonic()
+    switch_at = now + SHOW_SECONDS  # when to start or stop showing the first snake
+    refresh_at = now
+    save_at = now + SAVE_EVERY
+    plotted = 0  # number of games in the plot
     while True:
-        moves, q_values, explore = agent.get_actions(states)
+        epsilon = agent.epsilon
+        moves, q_values, explore = agent.get_actions(states, epsilon)
         thought = None
         if shown.render or shown.show_all:
-            thought = agent.describe(shown, states[0], q_values[0], moves[0], explore[0])
-            thought.update(
-                game=shown_game_no,
-                record=record,
-                avg20=sum(scores[-20:]) / max(1, len(scores[-20:])),
+            thought = agent.describe(
+                shown, states[0], q_values[0], moves[0], explore[0], shown_game_no, epsilon
             )
 
         for i, game in enumerate(games):
-            final_move = [0, 0, 0]
-            final_move[moves[i]] = 1
-            reward, done, score = game.play_step(final_move, thought if i == 0 else None)
+            reward, done, score = game.play_step(ONE_HOT[moves[i]], thought if i == 0 else None)
             state_new = agent.get_state(game)
-            agent.remember(states[i], final_move, reward, state_new, done)
+            # running out of time is not the fault of the last move, and the network
+            # cannot see the clock, so it is not taught as the end of the game
+            agent.memory.push(states[i], moves[i], reward, state_new, done and not game.timed_out)
             states[i] = state_new
 
             if done:
+                end = "starved" if game.timed_out else "crashed"
+                if agent.add_score(score):
+                    agent.save(BEST)
+                print(
+                    f"Game {len(agent.scores)} Score {score} ({end}) "
+                    f"Average {agent.average:.1f} Record {agent.record}"
+                )
                 game.reset()
-                agent.n_games += 1
                 states[i] = agent.get_state(game)
-                scores.append(score)
-                if score > record:
-                    record = score
-                    record_games.append(len(scores) - 1)
-                    agent.model.save()
-
-                print("Game", agent.n_games, "Score", score, "Record:", record)
-                plot(scores, record_games)
-
-                if agent.n_games % RENDER_EVERY == 0:
-                    show_pending = True
                 if game is shown:
-                    shown.render = show_pending
-                    show_pending = False
-                    shown_game_no = agent.n_games + 1
-                if not (shown.render or shown.show_all):
-                    shown.show_status(
-                        [
-                            f"Training: {agent.n_games} games finished",
-                            f"Last score {score}   Record {record}",
-                            f"{N_SNAKES} snakes playing at once",
-                            "SPACE: show every game",
-                        ]
-                    )
+                    shown_game_no = len(agent.scores) + 1
 
+        agent.steps += N_SNAKES
         steps_owed += N_SNAKES
         while steps_owed >= TRAIN_EVERY:
             agent.train()
             steps_owed -= TRAIN_EVERY
 
+        now = time.monotonic()
+        if now >= switch_at:
+            shown.render = not shown.render
+            switch_at = now + (SHOW_SECONDS if shown.render else SHOW_EVERY)
+        if now >= save_at:
+            agent.save(LATEST)
+            save_at = now + SAVE_EVERY
+        if now >= refresh_at:
+            if len(agent.scores) > plotted:
+                plot(agent.scores, agent.record_games)
+                plotted = len(agent.scores)
+            if not (shown.render or shown.show_all):
+                shown.show_status(
+                    [
+                        f"Training: {len(agent.scores)} games finished",
+                        f"Average of last {AVERAGE_OVER}: {agent.average:.1f}   Record {agent.record}",
+                        "Playing now: " + "  ".join(str(game.score) for game in games),
+                        f"Next look in {max(0, switch_at - now):.0f} seconds",
+                        "SPACE: keep showing",
+                    ]
+                )
+            refresh_at = time.monotonic() + REFRESH_SECONDS
+
+
+def watch():
+    path = BEST if BEST.exists() else LATEST
+    if not path.exists():
+        sys.exit("Nothing to watch yet. Run python main.py first.")
+    agent = Agent()
+    agent.load(path)
+    game = SnakeGameAI()
+    game_no = 1
+    try:
+        while True:
+            state = agent.get_state(game)
+            moves, q_values, explore = agent.get_actions(state[None], epsilon=0)
+            thought = agent.describe(game, state, q_values[0], moves[0], explore[0], game_no, 0)
+            _, done, score = game.play_step(ONE_HOT[moves[0]], thought)
+            if done:
+                print(f"Game {game_no} Score {score}")
+                game.reset()
+                game_no += 1
+    except KeyboardInterrupt:
+        pass
+
 
 if __name__ == "__main__":
-    train()
+    if sys.argv[1:] == ["watch"]:
+        watch()
+    elif sys.argv[1:]:
+        sys.exit(__doc__)
+    else:
+        train()

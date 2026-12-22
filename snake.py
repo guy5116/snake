@@ -37,6 +37,12 @@ CHOSEN = (255, 255, 255)
 MOVE_NAMES = ("Straight", "Right", "Left")
 
 
+def flood_step(region, free, row):
+    """Grows a region by one cell in every direction, staying on free cells.
+    Boards are integers with one bit per cell, so this moves every cell at once."""
+    return (region | region << 1 | region >> 1 | region << row | region >> row) & free
+
+
 class SnakeGameAI:
     def _text(self, text, x, y, color=WHITE, f=None):
         self.display.blit((f or small_font).render(text, True, color), (x, y))
@@ -58,7 +64,7 @@ class SnakeGameAI:
         pygame.display.flip()
 
     def _draw_thought(self, t):
-        """Shows the decision the agent is about to make. t comes from Agent.get_action."""
+        """Shows the decision the agent is about to make. t comes from Agent.describe."""
         # the three cells it is choosing between; the chosen one is white
         for i, pt in enumerate(t["cells"]):
             color = CHOSEN if i == t["choice"] else GREY
@@ -87,21 +93,32 @@ class SnakeGameAI:
                 note, color = "blocked: instant death", BAD
             elif t["room"][i] < 1:
                 note, color = f"tight: fits {t['room'][i]:.0%} of the snake", BAD
+            elif not t["safe"][i]:
+                note, color = "trap: no way back to the tail", BAD
+            elif t["path"][i]:
+                note, color = "safe, shortest way to the food", GOOD
             else:
-                note, color = "enough room for the snake", GREY
+                note, color = "safe", GREY
             self._text(note, x, y + 34, color)
             y += 66
 
         if t["random"]:
             why = "Chose at random (exploring)"
         else:
-            why = f"Chose {MOVE_NAMES[t['choice']].lower()} (highest reward)"
+            safe_q = [q for q, safe in zip(t["q"], t["safe"]) if safe]
+            if not safe_q:
+                note = "no safe move left"
+            elif t["q"][t["choice"]] == max(safe_q):
+                note = "best safe move"
+            else:
+                note = "close to the best"
+            why = f"Chose {MOVE_NAMES[t['choice']].lower()} ({note})"
         self._text(why, x, y + 6)
         self._text("Food is " + (t["food"] or "here"), x, y + 30, GREY)
-        self._text("SPACE: show every game", x, self.h - 26, GREY)
+        self._text("SPACE: keep showing", x, self.h - 26, GREY)
 
     def show_status(self, lines):
-        """Shown once per game while games are hidden for speed."""
+        """Shown instead of the board while games are hidden for speed."""
         self.display.fill(BLACK)
         for i, line in enumerate(lines):
             self._text(line, 20, 20 + 34 * i, f=font)
@@ -110,13 +127,21 @@ class SnakeGameAI:
     def __init__(self, w=640, h=480, visible=True):  # dimensions
         self.w = w
         self.h = h
+        # one bit per cell, plus an always-blocked column so that a step off the
+        # right edge does not wrap around to the next row
+        self.cols = w // BLOCK_SIZE
+        self.rows = h // BLOCK_SIZE
+        self.row_bits = self.cols + 1
+        self.board = sum(
+            ((1 << self.cols) - 1) << (r * self.row_bits) for r in range(self.rows)
+        )
         # only the visible game owns the window; the others just play
         self.visible = visible
         self.display = pygame.display.set_mode((self.w + PANEL_W, self.h)) if visible else None
         if visible:
             pygame.display.set_caption("Snake")
-        self.render = visible  # draw this game? main.py switches it per game
-        self.show_all = False  # SPACE toggles drawing every game
+        self.render = visible  # draw this game? main.py switches it on and off
+        self.show_all = False  # SPACE toggles drawing all the time
         self.clock = pygame.time.Clock()
         self.reset()
 
@@ -131,14 +156,20 @@ class SnakeGameAI:
         self.score = 0
         self.food = None
         self._place_food()
-        self.frame_iteration = 0
+        self.steps_since_food = 0
+        self.timed_out = False  # the last game ended by starving, not by crashing
 
     def _place_food(self):
-        x = random.randint(0, (self.w - BLOCK_SIZE) // BLOCK_SIZE) * BLOCK_SIZE
-        y = random.randint(0, (self.h - BLOCK_SIZE) // BLOCK_SIZE) * BLOCK_SIZE
-        self.food = Point(x, y)
-        if self.food in self.snake:
-            self._place_food()
+        taken = set(self.snake)
+        free = [
+            Point(x, y)
+            for x in range(0, self.w, BLOCK_SIZE)
+            for y in range(0, self.h, BLOCK_SIZE)
+            if (x, y) not in taken
+        ]
+        # a full board has no room for food: the game is won
+        self.food = random.choice(free) if free else Point(-BLOCK_SIZE, -BLOCK_SIZE)
+        return bool(free)
 
     def is_collision(self, pt=None):
         if pt is None:  # pt is the head of the snake
@@ -149,31 +180,68 @@ class SnakeGameAI:
             return True  # if snake hits itself
         return False
 
-    def free_space(self, pt):
-        """How much room there is behind pt: the share of the snake's own length
-        that fits in the free cells reachable from pt (0 = blocked, 1 = enough)."""
-        if self.is_collision(pt):
-            return 0.0
-        cap = len(self.snake)
-        blocked = set(self.snake)
-        seen = {pt}
-        stack = [pt]
-        while stack and len(seen) < cap:  # stop as soon as the snake would fit
-            cur = stack.pop()
-            for dx, dy in ((BLOCK_SIZE, 0), (-BLOCK_SIZE, 0), (0, BLOCK_SIZE), (0, -BLOCK_SIZE)):
-                nxt = Point(cur.x + dx, cur.y + dy)
-                if (
-                    0 <= nxt.x < self.w
-                    and 0 <= nxt.y < self.h
-                    and nxt not in blocked
-                    and nxt not in seen
-                ):
-                    seen.add(nxt)
-                    stack.append(nxt)
-        return min(1.0, len(seen) / cap)
+    def _bit(self, pt):
+        x, y = pt.x // BLOCK_SIZE, pt.y // BLOCK_SIZE
+        if 0 <= x < self.cols and 0 <= y < self.rows:
+            return 1 << (y * self.row_bits + x)
+        return 0
+
+    def look_ahead(self, cells):
+        """What lies behind each of the given cells next to the head. Three lists:
+        room: the share of the snake's length that fits in the space reachable from
+              the cell (0 = blocked, 1 = enough)
+        safe: the tail can be reached from the cell. The tail keeps moving out of the
+              way, so a snake that can reach it always has a way out.
+        path: the cell is on a shortest way to the food"""
+        row = self.row_bits
+        body = 0
+        for pt in self.snake:
+            body |= self._bit(pt)
+        free = self.board & ~body
+        length = len(self.snake)
+        tail = self._bit(self.snake[-1])
+        food = self._bit(self.food)
+        by_tail = tail << 1 | tail >> 1 | tail << row | tail >> row
+        starts = [self._bit(pt) & free for pt in cells]
+
+        room = [0.0] * len(cells)
+        safe = [False] * len(cells)
+        for i, start in enumerate(starts):
+            if not start or room[i]:  # blocked, or part of an area already measured
+                continue
+            area = start
+            while True:
+                grown = flood_step(area, free, row)
+                if grown == area:
+                    break
+                area = grown
+                if area & by_tail and area.bit_count() >= length:
+                    break
+            size = area.bit_count()
+            for j, other in enumerate(starts):
+                if other & area:
+                    room[j] = min(1.0, size / length)
+                    # the tail stays put while the snake eats, so food in a
+                    # one-cell pocket is a trap even right next to the tail
+                    safe[j] = bool(area & by_tail) and (size > 1 or other != food)
+
+        # spread out from the food; the first cells it touches are the closest
+        wanted = starts[0] | starts[1] | starts[2]
+        area = food & free
+        while area and not area & wanted:
+            grown = flood_step(area, free, row)
+            if grown == area:
+                break
+            area = grown
+        path = [bool(start & area) for start in starts]
+        return room, safe, path
+
+    def starve_limit(self):
+        """Steps allowed without eating: enough to cross the whole board twice."""
+        return min(100 * len(self.snake), 2 * self.cols * self.rows)
 
     def play_step(self, action, thought=None):
-        self.frame_iteration += 1
+        self.steps_since_food += 1
         if self.visible:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
@@ -189,16 +257,19 @@ class SnakeGameAI:
         self.snake.insert(0, self.head)
         reward = 0
         game_over = False
-        if self.is_collision() or self.frame_iteration > 100 * len(self.snake):
+        if self.is_collision():
             game_over = True
             reward = -10
             return reward, game_over, self.score
         if self.head == self.food:
             self.score += 1
             reward = 10
-            self._place_food()
+            self.steps_since_food = 0
+            game_over = not self._place_food()
         else:
             self.snake.pop()
+            if self.steps_since_food > self.starve_limit():
+                game_over = self.timed_out = True
         return reward, game_over, self.score
 
     def _move(self, action):
