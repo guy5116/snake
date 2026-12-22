@@ -1,4 +1,5 @@
 import random
+import time
 from collections import namedtuple
 from enum import Enum
 
@@ -29,6 +30,8 @@ BLACK = (0, 0, 0)
 
 BLOCK_SIZE = 20
 SPEED = 30  # steps per second in games that are shown; hidden games run uncapped
+SPEEDUPS = (1, 2, 4, 8, 16, None)  # chosen with the arrow keys; None is as fast as possible
+MAX_FPS = 60  # at higher speeds, not every step is drawn
 PANEL_W = 300  # width of the "thinking" panel right of the board
 
 GREY = (120, 120, 120)
@@ -147,6 +150,10 @@ class SnakeGameAI:
             why = f"Chose {MOVE_NAMES[t['choice']].lower()} ({note})"
         self._text(why, x, y + 6)
         self._text("Food is " + (t["food"] or "here"), x, y + 30, GREY)
+        speedup = SPEEDUPS[self.speedup]
+        speed = f"{speedup}x" if speedup else "maximum"
+        self._text(f"Speed: {speed}", x, self.h - 70)
+        self._text("LEFT / RIGHT: slower / faster", x, self.h - 48, GREY)
         self._text("SPACE: keep showing", x, self.h - 26, GREY)
 
     def show_status(self, lines):
@@ -174,6 +181,8 @@ class SnakeGameAI:
             pygame.display.set_caption("Snake")
         self.render = visible  # draw this game? main.py switches it on and off
         self.show_all = False  # SPACE toggles drawing all the time
+        self.speedup = 0  # position in SPEEDUPS
+        self.drawn_at = 0
         self.clock = pygame.time.Clock()
         self.reset()
 
@@ -287,12 +296,21 @@ class SnakeGameAI:
                 if event.type == pygame.QUIT:
                     pygame.quit()
                     quit()
-                if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
-                    self.show_all = not self.show_all
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_SPACE:
+                        self.show_all = not self.show_all
+                    elif event.key == pygame.K_RIGHT:
+                        self.speedup = min(self.speedup + 1, len(SPEEDUPS) - 1)
+                    elif event.key == pygame.K_LEFT:
+                        self.speedup = max(self.speedup - 1, 0)
             if self.render or self.show_all:
-                # drawn before the move, so the panel shows the decision being made
-                self._update_ui(thought)
-                self.clock.tick(SPEED)
+                speed = SPEED * (SPEEDUPS[self.speedup] or 0)  # 0: no limit
+                now = time.monotonic()
+                if 0 < speed <= MAX_FPS or now - self.drawn_at >= 1 / MAX_FPS:
+                    # drawn before the move, so the panel shows the decision being made
+                    self._update_ui(thought)
+                    self.drawn_at = now
+                self.clock.tick(speed)
         self._move(action)
         self.snake.insert(0, self.head)
         reward = 0

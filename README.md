@@ -34,6 +34,9 @@ pip install -r requirements.txt
 python main.py watch
 ```
 
+A good game takes about half an hour at normal speed. Press <kbd>→</kbd> to speed it up, step by step, to 16x and then
+as fast as your computer can play, and <kbd>←</kbd> to slow it down again.
+
 **Train your own from zero:**
 
 ```bash
@@ -149,7 +152,7 @@ therefore start from a saved position in the middle of an earlier game.
 | `model/model.pth` | The first version's network, which only works with [that version's code](https://github.com/guy5116/snake/tree/4c9cd4b1776b0315aad2c42c7ee8a4e2a8b63e28) |
 
 The settings worth playing with are at the top of `main.py` and `board.py`: number of snakes, learning rate, exploration
-and preview timing. The viewing speed is `SPEED` in `snake.py`.
+and preview timing. The normal viewing speed is `SPEED` in `snake.py`.
 
 ## Ideas for next time
 
