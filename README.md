@@ -75,7 +75,8 @@ Press <kbd>Space</kbd> to keep the game visible.
 
 ## How it works
 
-The snake is never told how to play. It only gets rewards:
+A built-in safety check rules out moves that would trap the snake. Choosing among the rest is up to the network, which
+learns only from rewards:
 
 | Event | Reward |
 |:--|--:|
