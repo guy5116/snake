@@ -22,8 +22,9 @@ Point = namedtuple("Point", "x, y")
 
 WHITE = (255, 255, 255)
 RED = (200, 0, 0)
-BLUE1 = (0, 0, 255)
-BLUE2 = (0, 100, 255)
+BODY_FRONT = (70, 110, 255)  # blue behind the head, changing to
+BODY_BACK = (0, 150, 110)  # dark green at the tail
+GAP = 3  # free pixels around the body in each cell
 HEAD = (255, 214, 0)  # yellow
 TAIL = (0, 230, 118)  # green
 BLACK = (0, 0, 0)
@@ -54,11 +55,7 @@ class SnakeGameAI:
 
     def _update_ui(self, thought=None):
         self.display.fill(BLACK)
-        for pt in self.snake[1:-1]:
-            pygame.draw.rect(
-                self.display, BLUE1, pygame.Rect(pt.x, pt.y, BLOCK_SIZE, BLOCK_SIZE)
-            )
-            pygame.draw.rect(self.display, BLUE2, pygame.Rect(pt.x + 4, pt.y + 4, 12, 12))
+        self._draw_body()
         self._draw_tail(self.snake[-1], self.snake[-2])
         self._draw_head(self.snake[0], self.snake[1])
 
@@ -69,6 +66,19 @@ class SnakeGameAI:
         if thought:
             self._draw_thought(thought)
         pygame.display.flip()
+
+    def _draw_body(self):
+        """One long tube that changes color from head to tail. Parts that only lie next
+        to each other have a gap between them, so it shows which way the snake runs."""
+        width = BLOCK_SIZE - 2 * GAP
+        last = len(self.snake) - 1
+        for i in range(last - 1, 0, -1):
+            pt, ahead = self.snake[i], self.snake[i - 1]
+            here = pygame.Rect(pt.x + GAP, pt.y + GAP, width, width)
+            color = [a + (b - a) * i // last for a, b in zip(BODY_FRONT, BODY_BACK)]
+            # reaches into the next cell, which closes the gap between the two
+            joined = here.union(here.move(ahead.x - pt.x, ahead.y - pt.y))
+            pygame.draw.rect(self.display, color, joined)
 
     def _draw_head(self, head, neck):
         """A yellow block with two eyes on the side it is moving towards."""
@@ -85,10 +95,11 @@ class SnakeGameAI:
         dx, dy = (tail.x - before.x) // BLOCK_SIZE, (tail.y - before.y) // BLOCK_SIZE
         half = BLOCK_SIZE // 2
         x, y = tail.x + half, tail.y + half
-        wide = half - 1
+        wide = half - GAP
+        base = half + GAP  # reaches into the body, which closes the gap to it
         points = [
-            (x - half * dx + wide * dy, y - half * dy + wide * dx),
-            (x - half * dx - wide * dy, y - half * dy - wide * dx),
+            (x - base * dx + wide * dy, y - base * dy + wide * dx),
+            (x - base * dx - wide * dy, y - base * dy - wide * dx),
             (x + wide * dx, y + wide * dy),
         ]
         pygame.draw.polygon(self.display, TAIL, points)

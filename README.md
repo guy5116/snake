@@ -79,7 +79,8 @@ food is worth, the average climbs to around 400. The program draws this graph li
 
 <img src="images/late-game.png" alt="A late game: a long snake on the left, the decision panel on the right" width="850">
 
-The snake's head is yellow, with eyes that look where it is going, and its tail is a green point.
+The snake's head is yellow, with eyes that look where it is going, and its tail is a green point. The body fades from
+blue behind the head to green at the tail, so you can follow which way it runs.
 
 The panel shows each decision as it is made: how likely the network is to go straight, right or left, what lies behind
 each move, and why it chose the one it did. For the small network, it shows the reward it expects from each move instead. The three outlined squares are the options, and the
