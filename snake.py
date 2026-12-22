@@ -1,0 +1,228 @@
+import random
+from collections import namedtuple
+from enum import Enum
+
+import numpy as np
+import pygame
+
+pygame.init()
+font = pygame.font.SysFont("arial", 25)
+small_font = pygame.font.SysFont("arial", 16)
+
+
+class Direction(Enum):
+    RIGHT = 1
+    LEFT = 2
+    UP = 3
+    DOWN = 4
+
+
+Point = namedtuple("Point", "x, y")
+
+WHITE = (255, 255, 255)
+RED = (200, 0, 0)
+BLUE1 = (0, 0, 255)
+BLUE2 = (0, 100, 255)
+BLACK = (0, 0, 0)
+
+BLOCK_SIZE = 20
+SPEED = 30  # steps per second in games that are shown; hidden games run uncapped
+PANEL_W = 300  # width of the "thinking" panel right of the board
+
+GREY = (120, 120, 120)
+PANEL_BG = (25, 25, 25)
+GOOD = (51, 140, 237)  # positive expected reward
+BAD = (231, 102, 36)  # negative expected reward
+CHOSEN = (255, 255, 255)
+MOVE_NAMES = ("Straight", "Right", "Left")
+
+
+class SnakeGameAI:
+    def _text(self, text, x, y, color=WHITE, f=None):
+        self.display.blit((f or small_font).render(text, True, color), (x, y))
+
+    def _update_ui(self, thought=None):
+        self.display.fill(BLACK)
+        for pt in self.snake:
+            pygame.draw.rect(
+                self.display, BLUE1, pygame.Rect(pt.x, pt.y, BLOCK_SIZE, BLOCK_SIZE)
+            )
+            pygame.draw.rect(self.display, BLUE2, pygame.Rect(pt.x + 4, pt.y + 4, 12, 12))
+
+        pygame.draw.rect(
+            self.display, RED, pygame.Rect(self.food.x, self.food.y, BLOCK_SIZE, BLOCK_SIZE)
+        )
+        self._text("Score: " + str(self.score), 0, 0, f=font)
+        if thought:
+            self._draw_thought(thought)
+        pygame.display.flip()
+
+    def _draw_thought(self, t):
+        """Shows the decision the agent is about to make. t comes from Agent.get_action."""
+        # the three cells it is choosing between; the chosen one is white
+        for i, pt in enumerate(t["cells"]):
+            color = CHOSEN if i == t["choice"] else GREY
+            pygame.draw.rect(
+                self.display, color, pygame.Rect(pt.x, pt.y, BLOCK_SIZE, BLOCK_SIZE), 2
+            )
+
+        x = self.w + 12
+        pygame.draw.rect(self.display, PANEL_BG, pygame.Rect(self.w, 0, PANEL_W, self.h))
+        self._text(f"Game {t['game']}", x, 10, f=font)
+        self._text(f"Record {t['record']}   Avg of last 20: {t['avg20']:.1f}", x, 46)
+        self._text(f"Random moves: {t['explore']:.0%}", x, 68, GREY)
+
+        self._text("Expected reward per move", x, 108)
+        scale = max(1.0, max(abs(q) for q in t["q"]))
+        y = 134
+        for i, name in enumerate(MOVE_NAMES):
+            chosen = i == t["choice"]
+            q = t["q"][i]
+            self._text(("> " if chosen else "   ") + name, x, y, CHOSEN if chosen else GREY)
+            self._text(f"{q:+.1f}", x + 190, y, CHOSEN if chosen else GREY)
+            bar = int(abs(q) / scale * 150)
+            pygame.draw.rect(self.display, (50, 50, 50), pygame.Rect(x, y + 22, 150, 8))
+            pygame.draw.rect(self.display, GOOD if q >= 0 else BAD, pygame.Rect(x, y + 22, bar, 8))
+            if t["danger"][i]:
+                note, color = "blocked: instant death", BAD
+            elif t["room"][i] < 1:
+                note, color = f"tight: fits {t['room'][i]:.0%} of the snake", BAD
+            else:
+                note, color = "enough room for the snake", GREY
+            self._text(note, x, y + 34, color)
+            y += 66
+
+        if t["random"]:
+            why = "Chose at random (exploring)"
+        else:
+            why = f"Chose {MOVE_NAMES[t['choice']].lower()} (highest reward)"
+        self._text(why, x, y + 6)
+        self._text("Food is " + (t["food"] or "here"), x, y + 30, GREY)
+        self._text("SPACE: show every game", x, self.h - 26, GREY)
+
+    def show_status(self, lines):
+        """Shown once per game while games are hidden for speed."""
+        self.display.fill(BLACK)
+        for i, line in enumerate(lines):
+            self._text(line, 20, 20 + 34 * i, f=font)
+        pygame.display.flip()
+
+    def __init__(self, w=640, h=480, visible=True):  # dimensions
+        self.w = w
+        self.h = h
+        # only the visible game owns the window; the others just play
+        self.visible = visible
+        self.display = pygame.display.set_mode((self.w + PANEL_W, self.h)) if visible else None
+        if visible:
+            pygame.display.set_caption("Snake")
+        self.render = visible  # draw this game? main.py switches it per game
+        self.show_all = False  # SPACE toggles drawing every game
+        self.clock = pygame.time.Clock()
+        self.reset()
+
+    def reset(self):  # game state
+        self.direction = Direction.RIGHT
+        self.head = Point(self.w // 2, self.h // 2)
+        self.snake = [
+            self.head,
+            Point(self.head.x - BLOCK_SIZE, self.head.y),
+            Point(self.head.x - (2 * BLOCK_SIZE), self.head.y),
+        ]
+        self.score = 0
+        self.food = None
+        self._place_food()
+        self.frame_iteration = 0
+
+    def _place_food(self):
+        x = random.randint(0, (self.w - BLOCK_SIZE) // BLOCK_SIZE) * BLOCK_SIZE
+        y = random.randint(0, (self.h - BLOCK_SIZE) // BLOCK_SIZE) * BLOCK_SIZE
+        self.food = Point(x, y)
+        if self.food in self.snake:
+            self._place_food()
+
+    def is_collision(self, pt=None):
+        if pt is None:  # pt is the head of the snake
+            pt = self.head
+        if pt.x > self.w - BLOCK_SIZE or pt.x < 0 or pt.y > self.h - BLOCK_SIZE or pt.y < 0:
+            return True  # if snake hits the side
+        if pt in self.snake[1:]:
+            return True  # if snake hits itself
+        return False
+
+    def free_space(self, pt):
+        """How much room there is behind pt: the share of the snake's own length
+        that fits in the free cells reachable from pt (0 = blocked, 1 = enough)."""
+        if self.is_collision(pt):
+            return 0.0
+        cap = len(self.snake)
+        blocked = set(self.snake)
+        seen = {pt}
+        stack = [pt]
+        while stack and len(seen) < cap:  # stop as soon as the snake would fit
+            cur = stack.pop()
+            for dx, dy in ((BLOCK_SIZE, 0), (-BLOCK_SIZE, 0), (0, BLOCK_SIZE), (0, -BLOCK_SIZE)):
+                nxt = Point(cur.x + dx, cur.y + dy)
+                if (
+                    0 <= nxt.x < self.w
+                    and 0 <= nxt.y < self.h
+                    and nxt not in blocked
+                    and nxt not in seen
+                ):
+                    seen.add(nxt)
+                    stack.append(nxt)
+        return min(1.0, len(seen) / cap)
+
+    def play_step(self, action, thought=None):
+        self.frame_iteration += 1
+        if self.visible:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    quit()
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
+                    self.show_all = not self.show_all
+            if self.render or self.show_all:
+                # drawn before the move, so the panel shows the decision being made
+                self._update_ui(thought)
+                self.clock.tick(SPEED)
+        self._move(action)
+        self.snake.insert(0, self.head)
+        reward = 0
+        game_over = False
+        if self.is_collision() or self.frame_iteration > 100 * len(self.snake):
+            game_over = True
+            reward = -10
+            return reward, game_over, self.score
+        if self.head == self.food:
+            self.score += 1
+            reward = 10
+            self._place_food()
+        else:
+            self.snake.pop()
+        return reward, game_over, self.score
+
+    def _move(self, action):
+        clock_wise = [Direction.RIGHT, Direction.DOWN, Direction.LEFT, Direction.UP]
+        idx = clock_wise.index(self.direction)
+        if np.array_equal(action, [1, 0, 0]):  # straight
+            new_dir = clock_wise[idx]
+        elif np.array_equal(action, [0, 1, 0]):  # right turn
+            next_idx = (idx + 1) % 4
+            new_dir = clock_wise[next_idx]
+        else:  # [0,0,1] aka left turn
+            next_idx = (idx - 1) % 4
+            new_dir = clock_wise[next_idx]
+        self.direction = new_dir
+
+        x = self.head.x
+        y = self.head.y
+        if self.direction == Direction.RIGHT:
+            x += BLOCK_SIZE
+        elif self.direction == Direction.LEFT:
+            x -= BLOCK_SIZE
+        elif self.direction == Direction.DOWN:
+            y += BLOCK_SIZE
+        elif self.direction == Direction.UP:
+            y -= BLOCK_SIZE
+
+        self.head = Point(x, y)
