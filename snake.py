@@ -23,6 +23,8 @@ WHITE = (255, 255, 255)
 RED = (200, 0, 0)
 BLUE1 = (0, 0, 255)
 BLUE2 = (0, 100, 255)
+HEAD = (255, 214, 0)  # yellow
+TAIL = (0, 230, 118)  # green
 BLACK = (0, 0, 0)
 
 BLOCK_SIZE = 20
@@ -49,11 +51,13 @@ class SnakeGameAI:
 
     def _update_ui(self, thought=None):
         self.display.fill(BLACK)
-        for pt in self.snake:
+        for pt in self.snake[1:-1]:
             pygame.draw.rect(
                 self.display, BLUE1, pygame.Rect(pt.x, pt.y, BLOCK_SIZE, BLOCK_SIZE)
             )
             pygame.draw.rect(self.display, BLUE2, pygame.Rect(pt.x + 4, pt.y + 4, 12, 12))
+        self._draw_tail(self.snake[-1], self.snake[-2])
+        self._draw_head(self.snake[0], self.snake[1])
 
         pygame.draw.rect(
             self.display, RED, pygame.Rect(self.food.x, self.food.y, BLOCK_SIZE, BLOCK_SIZE)
@@ -62,6 +66,29 @@ class SnakeGameAI:
         if thought:
             self._draw_thought(thought)
         pygame.display.flip()
+
+    def _draw_head(self, head, neck):
+        """A yellow block with two eyes on the side it is moving towards."""
+        pygame.draw.rect(self.display, HEAD, pygame.Rect(head.x, head.y, BLOCK_SIZE, BLOCK_SIZE))
+        dx, dy = (head.x - neck.x) // BLOCK_SIZE, (head.y - neck.y) // BLOCK_SIZE
+        x, y = head.x + BLOCK_SIZE // 2, head.y + BLOCK_SIZE // 2
+        for side in (-5, 5):
+            eye = pygame.Rect(0, 0, 5, 5)
+            eye.center = (x + 4 * dx + side * dy, y + 4 * dy + side * dx)
+            pygame.draw.rect(self.display, BLACK, eye)
+
+    def _draw_tail(self, tail, before):
+        """A green point, narrowing away from the body."""
+        dx, dy = (tail.x - before.x) // BLOCK_SIZE, (tail.y - before.y) // BLOCK_SIZE
+        half = BLOCK_SIZE // 2
+        x, y = tail.x + half, tail.y + half
+        wide = half - 1
+        points = [
+            (x - half * dx + wide * dy, y - half * dy + wide * dx),
+            (x - half * dx - wide * dy, y - half * dy - wide * dx),
+            (x + wide * dx, y + wide * dy),
+        ]
+        pygame.draw.polygon(self.display, TAIL, points)
 
     def _draw_thought(self, t):
         """Shows the decision the agent is about to make. t comes from Agent.describe."""
