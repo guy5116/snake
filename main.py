@@ -4,6 +4,7 @@ python main.py          train, continuing from the last run if there is one
 python main.py watch    watch the best network so far, without training
 
 Progress is kept in model/latest.pth and model/best.pth. Delete both to start over.
+Until you have trained your own, watch plays the network in model/pretrained.pth.
 """
 
 import os
@@ -42,6 +43,7 @@ AVERAGE_OVER = 20  # the best network is the one with the best average of this m
 MODEL_DIR = Path(__file__).resolve().parent / "model"
 LATEST = MODEL_DIR / "latest.pth"
 BEST = MODEL_DIR / "best.pth"
+PRETRAINED = MODEL_DIR / "pretrained.pth"  # comes with the project, never overwritten
 
 # what get_state puts where
 N_INPUTS = 20
@@ -333,9 +335,10 @@ def train_loop(agent):
 
 
 def watch():
-    path = BEST if BEST.exists() else LATEST
-    if not path.exists():
+    path = next((p for p in (BEST, LATEST, PRETRAINED) if p.exists()), None)
+    if path is None:
         sys.exit("Nothing to watch yet. Run python main.py first.")
+    print("Watching", path.name)
     agent = Agent()
     agent.load(path)
     game = SnakeGameAI()
