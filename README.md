@@ -125,3 +125,10 @@ timing. The viewing speed is `SPEED` in `snake.py`.
 - Let the network see the whole board, so that it can learn to plan around its own body
 - Beat the hand-written rule by a clear margin
 - Fill the entire board, which would be 765 points
+
+## Credits and license
+
+This project started from Patrick Loeber's [snake-ai-pytorch](https://github.com/patrickloeber/snake-ai-pytorch)
+tutorial, and the basic game and network still build on it.
+
+Released under the [MIT License](LICENSE): use it however you like, as long as you keep the copyright notices.
