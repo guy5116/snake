@@ -127,12 +127,15 @@ class BoardNet(nn.Module):
         for weight in (self.preference.weight, self.preference.bias, self.value.weight):
             nn.init.zeros_(weight)
 
-    def forward(self, states, leaves_in, food, hunger, small_q):
+    def forward(self, states, leaves_in, food, hunger, small_q, erased=None):
         """Returns how much it favours each move, (n, 3), and how well it expects the
-        game to go on, (n,)."""
+        game to go on, (n,). erased: cells to draw without body and food, (n, ROWS, COLS);
+        explain.py uses it to find out which ones matter."""
         n = len(states)
         rows = torch.arange(n)[:, None]
         pictures, head = draw_board(leaves_in, food)
+        if erased is not None:
+            pictures[:, [1, 2, 3, 5]] *= ~erased[:, None]
         length = leaves_in.flatten(1).amax(1).float()
         heading = TURN[states[:, HEADING].argmax(1)]  # after each of the moves
 

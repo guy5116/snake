@@ -8,6 +8,7 @@ python main.py test            play 32 complete games and show the average score
 python main.py test basics     the same for the small network
 python main.py test rule       the same for a hand-written rule, to compare with
                                (add a number to any test for more or fewer games)
+python main.py explain         draw how the networks make a decision, as two images
 
 Training continues from the last run if there is one. Progress is kept in model/: delete
 latest.pth and best.pth to start stage 1 over, and board.pth to start stage 2 over. Until
@@ -66,6 +67,7 @@ BOARD = MODEL_DIR / "board.pth"
 # these come with the project and are never overwritten
 PRETRAINED = MODEL_DIR / "pretrained.pth"
 PRETRAINED_BOARD = MODEL_DIR / "pretrained_board.pth"
+EXPLAINED_DIR = MODEL_DIR.parent / "explained"  # images from the explain command
 
 # a network this small runs faster on one CPU thread than spread over many
 torch.set_num_threads(1)
@@ -355,6 +357,10 @@ if __name__ == "__main__":
         watch()
     elif sys.argv[1] == "test":
         test(sys.argv[2:])
+    elif command == "explain":
+        import explain
+
+        explain.explain(first_existing(BOARD, PRETRAINED_BOARD), EXPLAINED_DIR)
     elif command in ("board", "watch"):
         import board
 

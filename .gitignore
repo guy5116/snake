@@ -4,3 +4,4 @@ model/latest.pth
 model/best.pth
 model/board.pth
 model/*.tmp
+explained/

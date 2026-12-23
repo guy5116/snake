@@ -123,6 +123,15 @@ The same moment again. To find out what matters to the board network, each spot 
 brighter a spot, the more that changed how strongly the network prefers its move. The body right behind the head matters
 most. The food hardly glows, but the network is also told its direction separately.
 
+To see more moments like this one, run:
+
+```bash
+python main.py explain
+```
+
+It plays for 45 seconds without a window, picks the moment where the networks disagree most clearly, and saves two such
+images in the folder `explained`. Once you have trained your own board network, it explains that one instead.
+
 ## How it works
 
 A built-in safety check rules out moves that would trap the snake. Choosing among the rest is up to the networks, which
@@ -181,6 +190,7 @@ therefore start from a saved position in the middle of an earlier game.
 | `board.py` | The board network, its training and its watch mode |
 | `state.py` | The 20 numbers both networks receive |
 | `evaluate.py` | The test command, which plays many complete games to measure a player |
+| `explain.py` | The explain command, which draws how the networks make a decision |
 | `model.py` | The small network and its learning step |
 | `snake.py` | The game and the look-ahead |
 | `screen.py` | Everything you see in the game window |
