@@ -6,9 +6,7 @@ from enum import Enum
 import numpy as np
 import pygame
 
-pygame.init()
-font = pygame.font.SysFont("arial", 25)
-small_font = pygame.font.SysFont("arial", 16)
+from screen import CELL, Screen
 
 
 class Direction(Enum):
@@ -20,27 +18,10 @@ class Direction(Enum):
 
 Point = namedtuple("Point", "x, y")
 
-WHITE = (255, 255, 255)
-RED = (200, 0, 0)
-BODY_FRONT = (70, 110, 255)  # blue behind the head, changing to
-BODY_BACK = (0, 150, 110)  # dark green at the tail
-GAP = 3  # free pixels around the body in each cell
-HEAD = (255, 214, 0)  # yellow
-TAIL = (0, 230, 118)  # green
-BLACK = (0, 0, 0)
-
-BLOCK_SIZE = 20
+BLOCK_SIZE = CELL
 SPEED = 30  # steps per second in games that are shown; hidden games run uncapped
 SPEEDUPS = (1, 2, 4, 8, 16, None)  # chosen with the arrow keys; None is as fast as possible
 MAX_FPS = 60  # at higher speeds, not every step is drawn
-PANEL_W = 300  # width of the "thinking" panel right of the board
-
-GREY = (120, 120, 120)
-PANEL_BG = (25, 25, 25)
-GOOD = (51, 140, 237)  # positive expected reward
-BAD = (231, 102, 36)  # negative expected reward
-CHOSEN = (255, 255, 255)
-MOVE_NAMES = ("Straight", "Right", "Left")
 
 
 def flood_step(region, free, row):
@@ -50,129 +31,14 @@ def flood_step(region, free, row):
 
 
 class SnakeGameAI:
-    def _text(self, text, x, y, color=WHITE, f=None):
-        self.display.blit((f or small_font).render(text, True, color), (x, y))
-
     def _update_ui(self, thought=None):
-        self.display.fill(BLACK)
-        self._draw_body()
-        self._draw_tail(self.snake[-1], self.snake[-2])
-        self._draw_head(self.snake[0], self.snake[1])
-
-        pygame.draw.rect(
-            self.display, RED, pygame.Rect(self.food.x, self.food.y, BLOCK_SIZE, BLOCK_SIZE)
-        )
-        self._text("Score: " + str(self.score), 0, 0, f=font)
-        if thought:
-            self._draw_thought(thought)
-        pygame.display.flip()
-
-    def _draw_body(self):
-        """One long tube that changes color from head to tail. Parts that only lie next
-        to each other have a gap between them, so it shows which way the snake runs."""
-        width = BLOCK_SIZE - 2 * GAP
-        last = len(self.snake) - 1
-        for i in range(last - 1, 0, -1):
-            pt, ahead = self.snake[i], self.snake[i - 1]
-            here = pygame.Rect(pt.x + GAP, pt.y + GAP, width, width)
-            color = [a + (b - a) * i // last for a, b in zip(BODY_FRONT, BODY_BACK)]
-            # reaches into the next cell, which closes the gap between the two
-            joined = here.union(here.move(ahead.x - pt.x, ahead.y - pt.y))
-            pygame.draw.rect(self.display, color, joined)
-
-    def _draw_head(self, head, neck):
-        """A yellow block with two eyes on the side it is moving towards."""
-        pygame.draw.rect(self.display, HEAD, pygame.Rect(head.x, head.y, BLOCK_SIZE, BLOCK_SIZE))
-        dx, dy = (head.x - neck.x) // BLOCK_SIZE, (head.y - neck.y) // BLOCK_SIZE
-        x, y = head.x + BLOCK_SIZE // 2, head.y + BLOCK_SIZE // 2
-        for side in (-5, 5):
-            eye = pygame.Rect(0, 0, 5, 5)
-            eye.center = (x + 4 * dx + side * dy, y + 4 * dy + side * dx)
-            pygame.draw.rect(self.display, BLACK, eye)
-
-    def _draw_tail(self, tail, before):
-        """A green point, narrowing away from the body."""
-        dx, dy = (tail.x - before.x) // BLOCK_SIZE, (tail.y - before.y) // BLOCK_SIZE
-        half = BLOCK_SIZE // 2
-        x, y = tail.x + half, tail.y + half
-        wide = half - GAP
-        base = half + GAP  # reaches into the body, which closes the gap to it
-        points = [
-            (x - base * dx + wide * dy, y - base * dy + wide * dx),
-            (x - base * dx - wide * dy, y - base * dy - wide * dx),
-            (x + wide * dx, y + wide * dy),
-        ]
-        pygame.draw.polygon(self.display, TAIL, points)
-
-    def _draw_thought(self, t):
-        """Shows the decision the agent is about to make. t comes from Agent.describe."""
-        # the three cells it is choosing between; the chosen one is white
-        for i, pt in enumerate(t["cells"]):
-            color = CHOSEN if i == t["choice"] else GREY
-            pygame.draw.rect(
-                self.display, color, pygame.Rect(pt.x, pt.y, BLOCK_SIZE, BLOCK_SIZE), 2
-            )
-
-        x = self.w + 12
-        pygame.draw.rect(self.display, PANEL_BG, pygame.Rect(self.w, 0, PANEL_W, self.h))
-        self._text(f"Game {t['game']}", x, 10, f=font)
-        if t["record"]:
-            self._text(f"Record {t['record']}   Avg of last 20: {t['avg20']:.1f}", x, 46)
-        if "explore" in t:
-            self._text(f"Random moves: {t['explore']:.0%}", x, 68, GREY)
-
-        # the small network predicts rewards; the board network gives chances
-        self._text(t.get("title", "Expected reward per move"), x, 108)
-        scale = max(1.0, max(abs(q) for q in t["q"]))
-        y = 134
-        for i, name in enumerate(MOVE_NAMES):
-            chosen = i == t["choice"]
-            q = t["q"][i]
-            self._text(("> " if chosen else "   ") + name, x, y, CHOSEN if chosen else GREY)
-            self._text(f"{q:.0%}" if "title" in t else f"{q:+.1f}", x + 190, y, CHOSEN if chosen else GREY)
-            bar = int(abs(q) / scale * 150)
-            pygame.draw.rect(self.display, (50, 50, 50), pygame.Rect(x, y + 22, 150, 8))
-            pygame.draw.rect(self.display, GOOD if q >= 0 else BAD, pygame.Rect(x, y + 22, bar, 8))
-            if t["danger"][i]:
-                note, color = "blocked: instant death", BAD
-            elif t["room"][i] < 1:
-                note, color = f"tight: fits {t['room'][i]:.0%} of the snake", BAD
-            elif not t["safe"][i]:
-                note, color = "trap: no way back to the tail", BAD
-            elif t["path"][i]:
-                note, color = "safe, shortest way to the food", GOOD
-            else:
-                note, color = "safe", GREY
-            self._text(note, x, y + 34, color)
-            y += 66
-
-        if t["random"]:
-            why = "Chose at random (exploring)"
-        else:
-            safe_q = [q for q, safe in zip(t["q"], t["safe"]) if safe]
-            if not safe_q:
-                note = "no safe move left"
-            elif t["q"][t["choice"]] == max(safe_q):
-                note = "best safe move"
-            elif "title" in t:  # the board network draws lots with these chances
-                note = "a less likely pick"
-            else:
-                note = "close to the best"
-            why = f"Chose {MOVE_NAMES[t['choice']].lower()} ({note})"
-        self._text(why, x, y + 6)
-        self._text("Food is " + (t["food"] or "here"), x, y + 30, GREY)
         speedup = SPEEDUPS[self.speedup]
         speed = f"{speedup}x" if speedup else "maximum"
-        self._text(f"Speed: {speed}", x, self.h - 70)
-        self._text("LEFT / RIGHT: slower / faster", x, self.h - 48, GREY)
-        self._text("SPACE: keep showing", x, self.h - 26, GREY)
+        self.screen.draw(self.snake, self.food, self.score, speed, thought)
 
     def show_status(self, lines):
         """Shown instead of the board while games are hidden for speed."""
-        self.display.fill(BLACK)
-        for i, line in enumerate(lines):
-            self._text(line, 20, 20 + 34 * i, f=font)
-        pygame.display.flip()
+        self.screen.show_status(lines)
 
     def __init__(self, w=640, h=480, visible=True):  # dimensions
         self.w = w
@@ -187,9 +53,7 @@ class SnakeGameAI:
         )
         # only the visible game owns the window; the others just play
         self.visible = visible
-        self.display = pygame.display.set_mode((self.w + PANEL_W, self.h)) if visible else None
-        if visible:
-            pygame.display.set_caption("Snake")
+        self.screen = Screen(w, h) if visible else None
         self.render = visible  # draw this game? main.py switches it on and off
         self.show_all = False  # SPACE toggles drawing all the time
         self.speedup = 0  # position in SPEEDUPS
@@ -246,12 +110,28 @@ class SnakeGameAI:
             return 1 << (y * self.row_bits + x)
         return 0
 
+    def _safe_to_eat(self, food, free, by_tail):
+        """The tail stays put while the snake eats, so it must still be reachable from
+        the food once the head is there."""
+        row = self.row_bits
+        free &= ~food
+        if not free:
+            return True  # the last free cell: eating wins the game
+        area = flood_step(food, free, row)
+        while not area & by_tail:
+            grown = flood_step(area, free, row) | area
+            if grown == area:
+                return False
+            area = grown
+        return True
+
     def look_ahead(self, cells):
         """What lies behind each of the given cells next to the head. Three lists:
         room: the share of the snake's length that fits in the space reachable from
               the cell (0 = blocked, 1 = enough)
         safe: the tail can be reached from the cell. The tail keeps moving out of the
-              way, so a snake that can reach it always has a way out.
+              way, so a snake that can reach it has a way out. The one exception is
+              new food that lands right on that way out.
         path: the cell is on a shortest way to the food"""
         row = self.row_bits
         body = 0
@@ -281,9 +161,10 @@ class SnakeGameAI:
             for j, other in enumerate(starts):
                 if other & area:
                     room[j] = min(1.0, size / length)
-                    # the tail stays put while the snake eats, so food in a
-                    # one-cell pocket is a trap even right next to the tail
-                    safe[j] = bool(area & by_tail) and (size > 1 or other != food)
+                    if other == food:
+                        safe[j] = self._safe_to_eat(food, free, by_tail)
+                    else:
+                        safe[j] = bool(area & by_tail)
 
         # spread out from the food; the first cells it touches are the closest
         wanted = starts[0] | starts[1] | starts[2]

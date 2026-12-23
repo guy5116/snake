@@ -195,7 +195,9 @@ class Agent:
     def describe(self, game, state, q_values, move, explore, game_no, epsilon):
         """What the agent saw and why it chose this move, for the game window."""
         food = " and ".join(
-            name for name, on in zip(("left", "right", "up", "down"), state[FOOD]) if on
+            name
+            for name, on in zip(("to the left", "to the right", "above", "below"), state[FOOD])
+            if on
         )
         return {
             "q": q_values.tolist(),
@@ -205,7 +207,7 @@ class Agent:
             "room": state[ROOM].tolist(),
             "safe": state[SAFE].tolist(),
             "path": state[PATH].tolist(),
-            "food": ("to the " + food) if food else "",
+            "food": food,
             "cells": cells_ahead(game),
             "explore": epsilon,
             "game": game_no,
@@ -290,7 +292,8 @@ def train_loop(agent):
                 shown.show_status(
                     [
                         f"Training: {len(agent.scores)} games finished",
-                        f"Average of last {AVERAGE_OVER}: {agent.average:.1f}   Record {agent.record}",
+                        f"Average of last {AVERAGE_OVER}: {agent.average:.1f}",
+                        f"Record: {agent.record}",
                         "Playing now: " + "  ".join(str(game.score) for game in games),
                         f"Next look in {max(0, switch_at - now):.0f} seconds",
                         "SPACE: keep showing",

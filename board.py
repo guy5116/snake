@@ -48,7 +48,11 @@ FRESH_GAMES = 0.1  # share of games that start from the beginning; the others co
 # from a saved position, because a new game takes thousands of moves to get difficult
 POOL_SIZE = 20_000  # saved positions
 POOL_EVERY = 300  # moves of a game between two saved positions
-WARM_UP_GAMES = 20  # complete games of the small network that provide the first positions
+# the first positions come from the small network: this many games, for about as long as a
+# game lasts, so that every stage of a game is among them
+WARM_UP_GAMES = 8
+WARM_UP_MOVES = 80_000
+WARM_UP_EVERY = 100  # moves of a game between two saved positions
 
 THREADS = 4
 SHOW_SECONDS = 20
@@ -179,7 +183,7 @@ class BoardAgent:
         self.net = BoardNet()
         self.optimizer = torch.optim.Adam(self.net.parameters(), lr=LR, eps=1e-5)
         self.steps = 0  # game steps trained on, over all runs
-        self.scores = []  # scores of the games played from the very beginning
+        self.scores = []  # score of every game finished while training
         self.record_games = []  # indices of games that set a new record
 
     @property
@@ -241,6 +245,12 @@ class BoardAgent:
         return torch.from_numpy(allowed_moves(seen[0].numpy()))
 
     @torch.no_grad()
+    def choose_basics(self, seen):
+        """Moves of the small network alone and their probabilities. Takes much less time."""
+        odds = choose_from(seen[4] / TEMPERATURE, self.allowed(seen))
+        return odds.sample(), odds.probs
+
+    @torch.no_grad()
     def choose(self, seen):
         """Moves, their probabilities and everything learn() needs to know about them."""
         preferences, value = self.net(*seen)
@@ -292,7 +302,9 @@ class BoardAgent:
     def describe(self, game, state, odds, move, game_no):
         """What the agent saw and why it chose this move, for the game window."""
         food = " and ".join(
-            name for name, on in zip(("left", "right", "up", "down"), state[FOOD]) if on
+            name
+            for name, on in zip(("to the left", "to the right", "above", "below"), state[FOOD])
+            if on
         )
         return {
             "title": "Chance of picking each move",
@@ -303,7 +315,7 @@ class BoardAgent:
             "room": state[ROOM].tolist(),
             "safe": state[SAFE].tolist(),
             "path": state[PATH].tolist(),
-            "food": ("to the " + food) if food else "",
+            "food": food,
             "cells": cells_ahead(game),
             "game": game_no,
             "record": self.record,
@@ -335,6 +347,7 @@ class Window:
         self.game = game
         self.switch_at = time.monotonic() + SHOW_SECONDS
         self.refresh_at = 0
+        self.game_no = 1  # number of the game being shown
 
     @property
     def showing(self):
@@ -367,32 +380,68 @@ def train(path, small_path):
     except KeyboardInterrupt:
         pass
     finally:  # also when the window is closed
-        agent.save(path)
-        print("Saved to", path)
+        if agent.steps:  # otherwise an untrained network would replace the one that comes along
+            agent.save(path)
+            print("Saved to", path)
+
+
+def think(agent, games, window, seen, moves, odds):
+    """What the game window shows about the first game, or None while it is hidden."""
+    if window.showing:
+        state = seen[0][0].numpy()
+        return agent.describe(games[0], state, odds[0], moves[0], window.game_no)
+
+
+def collect_positions(agent, games, window):
+    """Lets the small network play, and returns positions from all stages of its games."""
+    print("Collecting positions to practise from. Training starts after this.")
+    pool = []
+    for played in range(WARM_UP_MOVES):
+        seen = agent.look(games)
+        moves, odds = agent.choose_basics(seen)
+        thought = think(agent, games, window, seen, moves, odds)
+        if thought:  # the record belongs to the board network, which is not playing yet
+            thought |= {"title": "Collecting positions first", "record": 0}
+        for i, (game, move) in enumerate(zip(games, moves.tolist())):
+            if (played + 7 * i) % WARM_UP_EVERY == 0:
+                pool.append(save_position(game))
+            if game.play_step(ONE_HOT[move], thought if i == 0 else None)[1]:
+                game.reset()
+        lengths = sorted(game.score for game in games)
+        window.update(
+            [
+                f"Collecting positions: {played / WARM_UP_MOVES:.0%}",
+                f"Playing now: {lengths[0]} to {lengths[-1]}",
+                "The small network plays first. Training starts after this.",
+            ]
+        )
+    return pool
 
 
 def train_loop(agent, path):
     games = [SnakeGameAI(visible=(i == 0)) for i in range(N_GAMES)]
     window = Window(games[0])
-    fresh = [True] * N_GAMES  # was the game played from the very beginning?
-    pool = []
-    rounds = finished = 0
+    pool = collect_positions(agent, games[:WARM_UP_GAMES], window)
+
+    def restart(game):
+        if random.random() < FRESH_GAMES:
+            game.reset()
+        else:
+            load_position(game, random.choice(pool))
+
+    for game in games:
+        restart(game)
+    window.game_no = len(agent.scores) + 1
+    rounds = 0
     save_at = time.monotonic() + SAVE_EVERY
     plotted = len(agent.scores)
     seen = agent.look(games)
 
     while True:
-        # first only play, to collect positions to practise from
-        warming_up = finished < WARM_UP_GAMES
         history = []
         for _ in range(STEPS):
             moves, odds, choice = agent.choose(seen)
-            thought = None
-            if window.showing:
-                state = seen[0][0].numpy()
-                thought = agent.describe(
-                    games[0], state, odds[0], moves[0], len(agent.scores) + 1
-                )
+            thought = think(agent, games, window, seen, moves, odds)
             rewards = torch.zeros(N_GAMES)
             dones = torch.zeros(N_GAMES)
             for i, (game, move) in enumerate(zip(games, moves.tolist())):
@@ -400,18 +449,14 @@ def train_loop(agent, path):
                 rewards[i] = reward / 10
                 if done:
                     dones[i] = 1
-                    finished += 1
-                    if fresh[i]:
-                        agent.add_score(score)
-                        print(
-                            f"Full game {len(agent.scores)} Score {score} "
-                            f"Average {agent.average:.1f} Record {agent.record}"
-                        )
-                    fresh[i] = warming_up or random.random() < FRESH_GAMES
-                    if fresh[i]:
-                        game.reset()
-                    else:
-                        load_position(game, random.choice(pool))
+                    agent.add_score(score)
+                    print(
+                        f"Game {len(agent.scores)} Score {score} "
+                        f"Average {agent.average:.1f} Record {agent.record}"
+                    )
+                    restart(game)
+                    if i == 0:
+                        window.game_no = len(agent.scores) + 1
                 elif (rounds + 7 * i) % POOL_EVERY == 0:
                     if len(pool) < POOL_SIZE:
                         pool.append(save_position(game))
@@ -420,23 +465,19 @@ def train_loop(agent, path):
             history.append((seen, choice, rewards, dones))
             seen = agent.look(games)
             rounds += 1
-            if warming_up:
-                first = f"Collecting positions: {finished} of {WARM_UP_GAMES} games"
-            else:
-                first = f"Training: {agent.steps:,} steps"
             lengths = sorted(game.score for game in games)
             window.update(
                 [
-                    first,
-                    f"Full games: {len(agent.scores)}   Record {agent.record}",
+                    f"Training: {agent.steps:,} steps",
+                    f"Finished games: {len(agent.scores)}",
                     f"Average of last 20: {agent.average:.1f}",
+                    f"Record: {agent.record}",
                     f"Playing now: {lengths[0]} to {lengths[-1]}",
                 ]
             )
 
-        if not warming_up:
-            agent.learn(history, seen)
-            agent.steps += N_GAMES * STEPS
+        agent.learn(history, seen)
+        agent.steps += N_GAMES * STEPS
         if len(agent.scores) > plotted:
             plot(agent.scores, agent.record_games)
             plotted = len(agent.scores)
