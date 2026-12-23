@@ -3,7 +3,7 @@
 # 🐍 Snake that teaches itself to play
 
 A small neural network learns the basics of Snake from scratch, then a second one that sees the whole board builds on it.<br>
-After about 45 minutes of training on a normal CPU, it averages **around 630 points** out of a possible 765.
+After about 45 minutes of training on a normal CPU, it averages **around 620 points** out of a possible 765.
 
 ![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
@@ -55,15 +55,26 @@ network. To start over, delete `model/latest.pth` and `model/best.pth` for stage
 | Player | Average score | Median | Best score | Games |
 |:--|--:|--:|--:|--:|
 | [First version](https://github.com/guy5116/snake/tree/4c9cd4b1776b0315aad2c42c7ee8a4e2a8b63e28) of this project | 108 | | 191 | 100 |
-| Hand-written rule, no learning | 385 | 388 | 559 | 32 |
-| Small network (stage 1) | 389 | 390 | 517 | 32 |
+| Hand-written rule, no learning | 343 | 349 | 609 | 32 |
+| Small network (stage 1) | 413 | 420 | 587 | 32 |
 | Same stage 2 training, but without seeing the board | 212 | 149 | 753 | 32 |
-| **Board network (stage 2)** | **628** | **688** | **758** | 32 |
+| **Board network (stage 2)** | **619** | **670** | **753** | 32 |
 
-Every game was played to its end. The hand-written rule takes the shortest safe way to the food, or a random safe move
+Every game was played to its end. You can repeat the tests of the rule and the two networks yourself:
+
+```bash
+python main.py test           # the board network, which takes several minutes
+python main.py test basics    # the small network
+python main.py test rule      # the hand-written rule
+```
+
+Add a number for more or fewer games, such as `python main.py test 100`. Once you have trained your own networks, this
+tests those instead. Averages from 32 games still vary by chance, so a small difference between two players means little.
+
+The hand-written rule takes the shortest safe way to the food, or a random safe move
 if there is none. It gets the same safety check as the networks, so it shows how much of the score comes from that check.
-The small network only matches the rule. Seeing the board is what gets past it: the same training without the board
-does not help, and even makes the snake worse.
+The small network does a little better than the rule. Seeing the board is what makes the big difference: the same
+training without the board does not help, and even makes the snake worse.
 
 The board network is less even than its average suggests. It often gets close to filling the board, but now and then a
 game still ends early.
@@ -145,6 +156,7 @@ therefore start from a saved position in the middle of an earlier game.
 | `main.py` | The commands, and the small network's agent, training and watch mode |
 | `board.py` | The board network, its training and its watch mode |
 | `state.py` | The 20 numbers both networks receive |
+| `evaluate.py` | The test command, which plays many complete games to measure a player |
 | `model.py` | The small network and its learning step |
 | `snake.py` | The game, the window and the look-ahead |
 | `helper.py` | The live score graph |

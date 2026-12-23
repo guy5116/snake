@@ -4,6 +4,10 @@ python main.py                 stage 1: a small network learns the basics
 python main.py board           stage 2: a network that sees the whole board builds on it
 python main.py watch           watch the board network play
 python main.py watch basics    watch the small network play
+python main.py test            play 32 complete games and show the average score
+python main.py test basics     the same for the small network
+python main.py test rule       the same for a hand-written rule, to compare with
+                               (add a number to any test for more or fewer games)
 
 Training continues from the last run if there is one. Progress is kept in model/: delete
 latest.pth and best.pth to start stage 1 over, and board.pth to start stage 2 over. Until
@@ -323,12 +327,31 @@ def watch():
         pass
 
 
+def test(words):
+    """words: what follows "test" on the command line"""
+    import evaluate
+
+    n_games = evaluate.GAMES
+    if words and words[-1].isdecimal() and int(words[-1]) > 0:
+        n_games = int(words.pop())
+    if words == []:
+        evaluate.test("board", first_existing(BOARD, PRETRAINED_BOARD), n_games)
+    elif words == ["basics"]:
+        evaluate.test("basics", first_existing(BEST, LATEST, PRETRAINED), n_games)
+    elif words == ["rule"]:
+        evaluate.test("rule", None, n_games)
+    else:
+        sys.exit(__doc__)
+
+
 if __name__ == "__main__":
     command = " ".join(sys.argv[1:])
     if command == "":
         train()
     elif command == "watch basics":
         watch()
+    elif sys.argv[1] == "test":
+        test(sys.argv[2:])
     elif command in ("board", "watch"):
         import board
 
