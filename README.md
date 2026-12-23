@@ -110,6 +110,19 @@ instead. The three outlined squares on the board are the options, and the white 
 During training, the window shows the game for 20 seconds about every two minutes and runs at full speed in between.
 Press <kbd>Space</kbd> to keep the game visible.
 
+## How it thinks
+
+<img src="images/decision.png" alt="One decision in three steps: the board, what the board network sees, and how likely each network is to pick each move" width="850">
+
+This is a real moment from a game, picked because the two networks clearly disagree. That is rare: most of the time when
+they prefer different moves, the small network was almost undecided.
+
+<img src="images/focus.png" alt="The same board as a heat map: the body right behind the head glows brightest, the food hardly at all" width="850">
+
+The same moment again. To find out what matters to the board network, each spot of the board was erased in turn. The
+brighter a spot, the more that changed how strongly the network prefers its move. The body right behind the head matters
+most. The food hardly glows, but the network is also told its direction separately.
+
 ## How it works
 
 A built-in safety check rules out moves that would trap the snake. Choosing among the rest is up to the networks, which
